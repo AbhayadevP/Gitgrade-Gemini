@@ -14,10 +14,8 @@ import os
 from datetime import datetime
 
 
-GROQ_API_KEY = os.getenv('GROQ_API_KEY')  # ← PASTE YOUR GROQ KEY HERE
-
-GITHUB_TOKEN = os.getenv('GITHUB_TOKEN')  # Your existing token
-# GITHUB_TOKEN = None  # ← Uncomment this if you don't have a token
+GROQ_API_KEY = os.getenv('GROQ_API_KEY')
+GITHUB_TOKEN = os.getenv('GITHUB_TOKEN')
 
 # ============================================================================
 # 🔍 GITHUB API INTEGRATION
@@ -38,36 +36,22 @@ def fetch_github_data(owner, repo):
     """Fetch repository data from GitHub API"""
     base_url = f"https://api.github.com/repos/{owner}/{repo}"
     
-    # Setup headers with token if available
     headers = {}
     if GITHUB_TOKEN:
         headers['Authorization'] = f'token {GITHUB_TOKEN}'
     
     try:
-        # DEBUG: Show what we're fetching
-        st.info(f"🔍 Fetching: {owner}/{repo}")
-        
         # 1. Basic repository information
         repo_response = requests.get(base_url, headers=headers, timeout=10)
         
-        # DEBUG: Show response status
-        st.info(f"📡 GitHub API Response: {repo_response.status_code}")
-        
         if repo_response.status_code != 200:
-            st.error(f"❌ GitHub API Error: {repo_response.status_code}")
-            with st.expander("🔍 Debug: API Response"):
-                st.json(repo_response.json() if repo_response.text else {"error": "No response"})
-            return None
+            return None, f"GitHub API Error: {repo_response.status_code}"
             
         repo_data = repo_response.json()
-        
-        # DEBUG: Show we got basic data
-        st.success(f"✅ Got basic repo info: {repo_data.get('name', 'unknown')}")
         
         # 2. Languages used
         languages_response = requests.get(f"{base_url}/languages", headers=headers, timeout=10)
         languages = list(languages_response.json().keys()) if languages_response.ok else []
-        st.info(f"📝 Languages: {', '.join(languages) if languages else 'None detected'}")
         
         # 3. README content
         readme_response = requests.get(f"{base_url}/readme", headers=headers, timeout=10)
@@ -75,28 +59,20 @@ def fetch_github_data(owner, repo):
         if readme_response.ok:
             readme_data = readme_response.json()
             readme_length = readme_data.get('size', 0)
-        st.info(f"📄 README size: {readme_length} bytes")
         
         # 4. Commit count (last 100 commits)
         commits_response = requests.get(f"{base_url}/commits?per_page=100", headers=headers, timeout=10)
         commit_count = len(commits_response.json()) if commits_response.ok else 0
-        st.info(f"📊 Commits found: {commit_count}")
         
         # 5. File tree to check for tests and CI/CD
         branches = ['main', 'master']
         tree_data = []
         
-        st.info(f"🌳 Checking file tree...")
-        
         for branch in branches:
             tree_response = requests.get(f"{base_url}/git/trees/{branch}?recursive=1", headers=headers, timeout=10)
             if tree_response.ok:
                 tree_data = tree_response.json().get('tree', [])
-                st.success(f"✅ Found {len(tree_data)} files/folders in '{branch}' branch")
                 break
-        
-        if not tree_data:
-            st.warning("⚠️ Could not fetch file tree (repo might be empty)")
         
         # Check for important indicators
         file_paths = [f['path'].lower() for f in tree_data if f['type'] == 'blob']
@@ -110,8 +86,6 @@ def fetch_github_data(owner, repo):
         has_docker = any('dockerfile' in path or 'docker-compose' in path for path in file_paths)
         has_config = any('package.json' in path or 'requirements.txt' in path or 'pom.xml' in path 
                         for path in file_paths)
-        
-        st.success(f"✅ Repository data fetched successfully!")
         
         return {
             'name': repo_data.get('name', ''),
@@ -131,19 +105,14 @@ def fetch_github_data(owner, repo):
             'created_at': repo_data.get('created_at', ''),
             'updated_at': repo_data.get('updated_at', ''),
             'default_branch': repo_data.get('default_branch', 'main')
-        }
+        }, None
         
     except requests.exceptions.Timeout:
-        st.error("❌ Request timed out. GitHub API might be slow. Try again.")
-        return None
+        return None, "Request timed out. GitHub API might be slow."
     except requests.exceptions.ConnectionError:
-        st.error("❌ Connection error. Check your internet connection.")
-        return None
+        return None, "Connection error. Check your internet connection."
     except Exception as e:
-        st.error(f"❌ Unexpected error: {str(e)}")
-        with st.expander("🔍 Debug: Full Error"):
-            st.code(str(e))
-        return None
+        return None, f"Unexpected error: {str(e)}"
 
 
 # ============================================================================
@@ -256,11 +225,8 @@ def get_level_and_medal(score):
 def generate_ai_analysis(data, rules, score):
     """Generate AI-powered recruiter feedback using Groq (Llama 3)"""
     
-    # DEBUG: Show that AI analysis started
-    with st.spinner("🤖 Generating AI-powered insights with Groq..."):
-        
-        # Build compact context for AI
-        prompt = f"""You are a senior tech recruiter reviewing a GitHub repository. Analyze this repository data and provide honest, constructive feedback.
+    # Build compact context for AI
+    prompt = f"""You are a senior tech recruiter reviewing a GitHub repository. Analyze this repository data and provide honest, constructive feedback.
 
 Repository Analysis Data:
 - Project Name: {data['name']}
@@ -290,111 +256,78 @@ Provide your evaluation in JSON format with these exact fields:
 
 Be brutally honest but constructive. Focus on what's actually missing. Return ONLY the JSON, no other text."""
 
+    try:
+        # Initialize Groq client
+        client = groq.Client(api_key=GROQ_API_KEY)
+        
+        # Preferred models in priority order
+        preferred_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
+
+        # Try to fetch active models from Groq
         try:
-            st.info("🔄 Initializing Groq AI (Llama 3)...")
-            
-            # Initialize Groq client
-            client = groq.Client(api_key=GROQ_API_KEY)
-            
-            # Generate content using Groq. Use a supported model and retry
-            # with recommended replacements if the chosen model is decommissioned.
-            # Preferred models in priority order (use production models where possible)
-            preferred_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
+            models_url = "https://api.groq.com/openai/v1/models"
+            headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+            mresp = requests.get(models_url, headers=headers, timeout=6)
+            available = [m.get('id') for m in mresp.json().get('data', [])] if mresp.ok else []
+        except Exception:
+            available = []
 
-            # Try to fetch active models from Groq to select an available model dynamically
+        # Build try list
+        try_models = []
+        for pm in preferred_models:
+            if pm in available:
+                try_models.append(pm)
+        if not try_models:
+            found = next((m for m in available if m and 'llama' in m.lower()), None)
+            if found:
+                try_models.append(found)
+
+        if not try_models:
+            try_models = ["llama-3.1-8b-instant"]
+
+        response = None
+        last_exception = None
+
+        for m in try_models:
             try:
-                models_url = "https://api.groq.com/openai/v1/models"
-                headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
-                mresp = requests.get(models_url, headers=headers, timeout=6)
-                available = [m.get('id') for m in mresp.json()] if mresp.ok else []
-            except Exception:
-                available = []
+                response = client.chat.completions.create(
+                    messages=[{"role": "user", "content": prompt}],
+                    model=m,
+                    temperature=0.7,
+                    max_tokens=800
+                )
+                break
+            except Exception as e_inner:
+                last_exception = e_inner
+                err_str = str(e_inner).lower()
+                if 'decommission' in err_str or 'model_decommissioned' in err_str:
+                    continue
+                else:
+                    raise
 
-            # Build try list: pick preferred if available, otherwise fall back to first Llama model found
-            try_models = []
-            for pm in preferred_models:
-                if pm in available:
-                    try_models.append(pm)
-            if not try_models:
-                # Find any available llama model
-                found = next((m for m in available if m and 'llama' in m.lower()), None)
-                if found:
-                    try_models.append(found)
-
-            # Default to our preferred first choice if discovery failed
-            if not try_models:
-                try_models = ["llama-3.1-8b-instant"]
-
-            response = None
-            last_exception = None
-
-            for m in try_models:
-                try:
-                    st.info(f"🔁 Trying model: {m}")
-                    response = client.chat.completions.create(
-                        messages=[{"role": "user", "content": prompt}],
-                        model=m,
-                        temperature=0.7,
-                        max_tokens=800
-                    )
-                    break
-                except Exception as e_inner:
-                    last_exception = e_inner
-                    err_str = str(e_inner).lower()
-                    # If model decommissioned, try next; otherwise let outer handler manage it
-                    if 'decommission' in err_str or 'model_decommissioned' in err_str:
-                        st.warning(f"⚠️ Model {m} appears decommissioned, trying next available model...")
-                        continue
-                    else:
-                        raise
-
-            if response is None and last_exception is not None:
-                # Reraise to outer except block to show debug and fallback
-                raise last_exception
-            
-            st.success("✅ AI Response received from Groq!")
-            
-            # Get response text
-            result_text = response.choices[0].message.content.strip()
-            
-            # Remove markdown code blocks if present
-            if result_text.startswith('```'):
-                result_text = result_text.split('```')[1]
-                if result_text.startswith('json'):
-                    result_text = result_text[4:]
-                result_text = result_text.strip('`').strip()
-            
-            # DEBUG: Show cleaned text
-            with st.expander("🔍 Debug: View Raw AI Response"):
-                st.code(result_text, language="json")
-            
-            # Parse JSON response
-            result = json.loads(result_text)
-            
-            st.success("✅ AI analysis completed successfully!")
-            return result
-            
-        except json.JSONDecodeError as json_err:
-            st.error(f"❌ JSON Parsing Error: {str(json_err)}")
-            st.info("⚠️ Using fallback analysis due to JSON parsing issue.")
-            with st.expander("🔍 Debug: Problematic Response"):
-                st.code(result_text if 'result_text' in locals() else "No response received")
-                
-        except Exception as e:
-            error_msg = str(e)
-            st.error(f"❌ Groq API Error: {error_msg}")
-            
-            # Show debug info
-            with st.expander("🔍 Debug: API Configuration"):
-                st.write("**API Key:** " + GROQ_API_KEY[:10] + "..." + GROQ_API_KEY[-10:])
-                st.write("**Error Details:**", error_msg)
-                st.write("**Recommendation:** Check your Groq API key at https://console.groq.com")
+        if response is None and last_exception is not None:
+            raise last_exception
         
-        # If we get here, use fallback
-        st.warning("⚠️ Groq AI analysis failed. Using rule-based fallback analysis.")
-        st.info("💡 The fallback analysis is still accurate and based on repository metrics!")
+        # Get response text
+        result_text = response.choices[0].message.content.strip()
         
-        return generate_fallback_analysis(data, rules, score)
+        # Remove markdown code blocks if present
+        if result_text.startswith('```'):
+            result_text = result_text.split('```')[1]
+            if result_text.startswith('json'):
+                result_text = result_text[4:]
+            result_text = result_text.strip('`').strip()
+        
+        # Parse JSON response
+        result = json.loads(result_text)
+        
+        return result, None
+        
+    except json.JSONDecodeError as json_err:
+        return None, "AI response parsing failed"
+            
+    except Exception as e:
+        return None, f"Groq API Error: {str(e)}"
 
 
 def generate_fallback_analysis(data, rules, score):
@@ -533,24 +466,47 @@ def main():
         if not repo_url:
             st.error("⚠️ Please enter a repository URL")
         else:
-            with st.spinner("🔍 Analyzing repository like a recruiter... This may take 10-15 seconds."):
+            with st.spinner("🔍 Analyzing repository... This may take 10-15 seconds."):
                 # Parse URL
                 owner, repo = parse_github_url(repo_url)
                 
                 if not owner or not repo:
                     st.error("❌ Invalid GitHub URL. Please use format: https://github.com/username/repo")
                 else:
-                    # Fetch repository data
-                    data = fetch_github_data(owner, repo)
+                    # Status tracking
+                    github_status = "⏳ Pending"
+                    ai_status = "⏳ Pending"
                     
-                    if not data:
-                        st.error("❌ Could not fetch repository data. Make sure the repository is public and the URL is correct.")
+                    # Create status container
+                    status_container = st.container()
+                    
+                    # Fetch repository data
+                    data, github_error = fetch_github_data(owner, repo)
+                    
+                    if github_error:
+                        github_status = f"❌ Failed: {github_error}"
+                        with status_container:
+                            st.error(f"**GitHub API Status:** {github_status}")
                     else:
+                        github_status = "✅ Success"
+                        
                         # Perform analysis
                         rules = rule_based_analysis(data)
                         score = calculate_score(data, rules)
                         level, medal = get_level_and_medal(score)
-                        ai_result = generate_ai_analysis(data, rules, score)
+                        
+                        # Generate AI analysis
+                        ai_result, ai_error = generate_ai_analysis(data, rules, score)
+                        
+                        if ai_error:
+                            ai_status = f"⚠️ Using Fallback: {ai_error}"
+                            ai_result = generate_fallback_analysis(data, rules, score)
+                        else:
+                            ai_status = "✅ Success"
+                        
+                        # Display status box
+                        with status_container:
+                            st.info(f"**GitHub API:** {github_status} | **AI Analysis:** {ai_status}")
                         
                         # Display results
                         st.markdown("---")
@@ -574,7 +530,7 @@ def main():
                         st.markdown("### 📝 Recruiter Evaluation")
                         st.info(ai_result['summary'])
                         
-                        # Block 3: Rejection Reasons (UNIQUE FEATURE)
+                        # Block 3: Rejection Reasons
                         st.markdown("### 🚫 Why a Recruiter Might Reject This Repository")
                         if ai_result['rejection_reasons']:
                             for reason in ai_result['rejection_reasons']:
