@@ -1,7 +1,7 @@
 """ GitGrade - AI-Powered GitHub Repository Evaluator
 A hackathon MVP that analyzes GitHub repositories like a tech recruiter
 
-Using Groq AI (FREE API with Llama 3)
+Using Google Gemini API
 """
 from dotenv import load_dotenv
 load_dotenv()
@@ -9,13 +9,17 @@ import streamlit as st
 import requests
 import re
 import json
-import groq
 import os
 from datetime import datetime
+import google.generativeai as genai
 
 
-GROQ_API_KEY = os.getenv('GROQ_API_KEY')
+GEMINI_API_KEY = os.getenv('GROQ_API_KEY')
 GITHUB_TOKEN = os.getenv('GITHUB_TOKEN')
+
+# Configure Gemini
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
 
 # ============================================================================
 # 🔍 GITHUB API INTEGRATION
@@ -41,7 +45,6 @@ def fetch_github_data(owner, repo):
         headers['Authorization'] = f'token {GITHUB_TOKEN}'
     
     try:
-        # 1. Basic repository information
         repo_response = requests.get(base_url, headers=headers, timeout=10)
         
         if repo_response.status_code != 200:
@@ -49,22 +52,18 @@ def fetch_github_data(owner, repo):
             
         repo_data = repo_response.json()
         
-        # 2. Languages used
         languages_response = requests.get(f"{base_url}/languages", headers=headers, timeout=10)
         languages = list(languages_response.json().keys()) if languages_response.ok else []
         
-        # 3. README content
         readme_response = requests.get(f"{base_url}/readme", headers=headers, timeout=10)
         readme_length = 0
         if readme_response.ok:
             readme_data = readme_response.json()
             readme_length = readme_data.get('size', 0)
         
-        # 4. Commit count (last 100 commits)
         commits_response = requests.get(f"{base_url}/commits?per_page=100", headers=headers, timeout=10)
         commit_count = len(commits_response.json()) if commits_response.ok else 0
         
-        # 5. File tree to check for tests and CI/CD
         branches = ['main', 'master']
         tree_data = []
         
@@ -74,7 +73,6 @@ def fetch_github_data(owner, repo):
                 tree_data = tree_response.json().get('tree', [])
                 break
         
-        # Check for important indicators
         file_paths = [f['path'].lower() for f in tree_data if f['type'] == 'blob']
         folder_paths = [f['path'].lower() for f in tree_data if f['type'] == 'tree']
         
@@ -82,7 +80,6 @@ def fetch_github_data(owner, repo):
         has_ci = any('.github/workflows' in path or '.gitlab-ci' in path or 'jenkinsfile' in path 
                      for path in file_paths + folder_paths)
         
-        # Check for config files
         has_docker = any('dockerfile' in path or 'docker-compose' in path for path in file_paths)
         has_config = any('package.json' in path or 'requirements.txt' in path or 'pom.xml' in path 
                         for path in file_paths)
@@ -136,7 +133,6 @@ def rule_based_analysis(data):
         'popular': data['stars'] > 5
     }
     
-    # Detect common beginner projects
     beginner_keywords = ['todo', 'calculator', 'weather', 'portfolio', 'hello-world', 
                         'first-project', 'practice', 'learning', 'tutorial']
     is_common = any(keyword in data['name'].lower() for keyword in beginner_keywords)
@@ -156,7 +152,6 @@ def calculate_score(data, rules):
     score = 0
     flags = rules['flags']
     
-    # Category 1: Structure & Signals (20 points)
     if data['file_count'] > 20:
         score += 12
     elif data['file_count'] > 10:
@@ -170,7 +165,6 @@ def calculate_score(data, rules):
     if not rules['is_common_project']:
         score += 5
     
-    # Category 2: Documentation (20 points)
     if flags['readme']:
         score += 20
     elif flags['readme_minimal']:
@@ -178,11 +172,9 @@ def calculate_score(data, rules):
     elif data['readme_length'] > 0:
         score += 5
     
-    # Category 3: Testing (15 points)
     if flags['tests']:
         score += 15
     
-    # Category 4: Commits & Git Usage (15 points)
     if flags['commits_excellent']:
         score += 15
     elif flags['commits_good']:
@@ -190,7 +182,6 @@ def calculate_score(data, rules):
     elif flags['commits']:
         score += 5
     
-    # Category 5: Industry Readiness (20 points)
     if flags['ci_cd']:
         score += 10
     if flags['docker']:
@@ -198,7 +189,6 @@ def calculate_score(data, rules):
     if flags['popular']:
         score += 5
     
-    # Category 6: Originality (10 points)
     if not rules['is_common_project']:
         if flags['has_stars']:
             score += 10
@@ -219,176 +209,172 @@ def get_level_and_medal(score):
 
 
 # ============================================================================
-# 🤖 AI ANALYSIS ENGINE - USING GROQ (LLAMA 3)
+# 🤖 AI ANALYSIS ENGINE - SIMPLIFIED VERSION
 # ============================================================================
 
 def generate_ai_analysis(data, rules, score):
-    """Generate AI-powered recruiter feedback using Groq (Llama 3)"""
+    """Generate AI-powered recruiter feedback using Google Gemini - SIMPLIFIED"""
     
-    # Build compact context for AI
-    prompt = f"""You are a senior tech recruiter reviewing a GitHub repository. Analyze this repository data and provide honest, constructive feedback.
+    if not GEMINI_API_KEY:
+        return None, "No API key configured"
+    
+    # Simple, clear prompt that asks for structured text (NOT JSON)
+    prompt = f"""You are a tech recruiter reviewing a GitHub repository.
 
-Repository Analysis Data:
-- Project Name: {data['name']}
+REPOSITORY DATA:
+- Name: {data['name']}
 - Description: {data['description']}
 - Languages: {', '.join(data['languages']) if data['languages'] else 'Not specified'}
-- Total Files: {data['file_count']}
-- README: {'Comprehensive (>500 chars)' if rules['flags']['readme'] else 'Minimal' if rules['flags']['readme_minimal'] else 'Missing or too short'}
-- Tests: {'Present' if rules['flags']['tests'] else 'Not found'}
-- Commits: {data['commit_count']} commits
-- CI/CD: {'Configured' if rules['flags']['ci_cd'] else 'Not configured'}
+- Files: {data['file_count']}
+- README: {'Good' if rules['flags']['readme'] else 'Missing/Short'}
+- Tests: {'Yes' if rules['flags']['tests'] else 'No'}
+- Commits: {data['commit_count']}
+- CI/CD: {'Yes' if rules['flags']['ci_cd'] else 'No'}
 - Docker: {'Yes' if rules['flags']['docker'] else 'No'}
-- Stars: {data['stars']} | Forks: {data['forks']}
-- Project Type: {'Common beginner project' if rules['is_common_project'] else 'Unique/Original project'}
-- Overall Score: {score}/100
+- Score: {score}/100
 
-Provide your evaluation in JSON format with these exact fields:
-{{
-  "summary": "2-3 sentence honest evaluation of the repository quality and readiness",
-  "rejection_reasons": ["reason 1", "reason 2", "reason 3"],
-  "recruiter_questions": {{
-    "industry_ready": "Yes/No/Partially with brief reason",
-    "impressive": "Yes/No/Partially with brief reason",
-    "why": "One sentence explanation"
-  }},
-  "roadmap": ["improvement 1", "improvement 2", "improvement 3", "improvement 4", "improvement 5"]
-}}
+Write a BRIEF, honest evaluation. Use this EXACT format:
 
-Be brutally honest but constructive. Focus on what's actually missing. Return ONLY the JSON, no other text."""
+SUMMARY:
+[2-3 sentences about overall quality]
+
+REJECTION REASONS:
+- [reason 1]
+- [reason 2]
+- [reason 3]
+
+INDUSTRY READY: [Yes/No/Partially and why in one line]
+
+IMPRESSIVE: [Yes/No/Partially and why in one line]
+
+ROADMAP:
+1. [improvement 1]
+2. [improvement 2]
+3. [improvement 3]
+4. [improvement 4]
+5. [improvement 5]
+
+Keep it short and honest."""
 
     try:
-        # Initialize Groq client
-        client = groq.Client(api_key=GROQ_API_KEY)
-        
-        # Preferred models in priority order
-        preferred_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
-
-        # Try to fetch active models from Groq
+        # Try to get available models
+        model_name = 'gemini-pro'
         try:
-            models_url = "https://api.groq.com/openai/v1/models"
-            headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
-            mresp = requests.get(models_url, headers=headers, timeout=6)
-            available = [m.get('id') for m in mresp.json().get('data', [])] if mresp.ok else []
-        except Exception:
-            available = []
-
-        # Build try list
-        try_models = []
-        for pm in preferred_models:
-            if pm in available:
-                try_models.append(pm)
-        if not try_models:
-            found = next((m for m in available if m and 'llama' in m.lower()), None)
-            if found:
-                try_models.append(found)
-
-        if not try_models:
-            try_models = ["llama-3.1-8b-instant"]
-
-        response = None
-        last_exception = None
-
-        for m in try_models:
-            try:
-                response = client.chat.completions.create(
-                    messages=[{"role": "user", "content": prompt}],
-                    model=m,
-                    temperature=0.7,
-                    max_tokens=800
-                )
-                break
-            except Exception as e_inner:
-                last_exception = e_inner
-                err_str = str(e_inner).lower()
-                if 'decommission' in err_str or 'model_decommissioned' in err_str:
-                    continue
-                else:
-                    raise
-
-        if response is None and last_exception is not None:
-            raise last_exception
+            models = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
+            if models:
+                model_name = models[0]
+        except:
+            pass
         
-        # Get response text
-        result_text = response.choices[0].message.content.strip()
+        # Initialize model
+        model = genai.GenerativeModel(model_name)
         
-        # Remove markdown code blocks if present
-        if result_text.startswith('```'):
-            result_text = result_text.split('```')[1]
-            if result_text.startswith('json'):
-                result_text = result_text[4:]
-            result_text = result_text.strip('`').strip()
+        # Generate response
+        response = model.generate_content(
+            prompt,
+            generation_config=genai.types.GenerationConfig(
+                temperature=0.7,
+                max_output_tokens=1000,
+            )
+        )
         
-        # Parse JSON response
-        result = json.loads(result_text)
+        # Parse the structured text response
+        text = response.text
         
-        return result, None
+        result = {
+            'summary': '',
+            'rejection_reasons': [],
+            'recruiter_questions': {
+                'industry_ready': '',
+                'impressive': '',
+                'why': ''
+            },
+            'roadmap': []
+        }
         
-    except json.JSONDecodeError as json_err:
-        return None, "AI response parsing failed"
+        # Extract SUMMARY
+        summary_match = re.search(r'SUMMARY:\s*\n(.*?)(?=\n\n|\nREJECTION|$)', text, re.DOTALL)
+        if summary_match:
+            result['summary'] = summary_match.group(1).strip()
+        
+        # Extract REJECTION REASONS
+        rejection_match = re.search(r'REJECTION REASONS?:\s*\n(.*?)(?=\n\n[A-Z]|$)', text, re.DOTALL)
+        if rejection_match:
+            reasons = rejection_match.group(1).strip().split('\n')
+            result['rejection_reasons'] = [r.strip('- ').strip() for r in reasons if r.strip()][:3]
+        
+        # Extract INDUSTRY READY
+        industry_match = re.search(r'INDUSTRY READY:\s*(.+?)(?=\n|$)', text)
+        if industry_match:
+            result['recruiter_questions']['industry_ready'] = industry_match.group(1).strip()
+        
+        # Extract IMPRESSIVE
+        impressive_match = re.search(r'IMPRESSIVE:\s*(.+?)(?=\n|$)', text)
+        if impressive_match:
+            result['recruiter_questions']['impressive'] = impressive_match.group(1).strip()
+            result['recruiter_questions']['why'] = impressive_match.group(1).strip()
+        
+        # Extract ROADMAP
+        roadmap_match = re.search(r'ROADMAP:\s*\n(.*?)$', text, re.DOTALL)
+        if roadmap_match:
+            items = roadmap_match.group(1).strip().split('\n')
+            result['roadmap'] = [re.sub(r'^\d+\.\s*', '', item.strip()) for item in items if item.strip()][:5]
+        
+        # Validate we got something useful
+        if result['summary']:
+            return result, None
+        else:
+            return None, "Could not parse AI response"
             
     except Exception as e:
-        return None, f"Groq API Error: {str(e)}"
+        return None, f"AI Error: {str(e)}"
 
 
 def generate_fallback_analysis(data, rules, score):
-    """Fallback analysis if AI fails or API key is invalid"""
+    """Fallback analysis if AI fails"""
     flags = rules['flags']
     rejection_reasons = []
     roadmap = []
     
-    # Build rejection reasons
     if not flags['tests']:
-        rejection_reasons.append("❌ No automated tests → high risk in production environments")
+        rejection_reasons.append("No automated tests - high risk in production")
     
     if not flags['readme']:
-        rejection_reasons.append("❌ README documentation is missing or insufficient")
+        rejection_reasons.append("README documentation missing or insufficient")
     
     if rules['is_common_project']:
-        rejection_reasons.append("❌ Common beginner project with limited differentiation")
+        rejection_reasons.append("Common beginner project with limited differentiation")
     
     if not flags['ci_cd']:
-        rejection_reasons.append("❌ No CI/CD pipeline - lacks automation")
+        rejection_reasons.append("No CI/CD pipeline - lacks automation")
     
     if data['commit_count'] < 10:
-        rejection_reasons.append("⚠️ Low commit frequency suggests limited development activity")
+        rejection_reasons.append("Low commit frequency suggests limited activity")
     
-    if not flags['docker']:
-        rejection_reasons.append("⚠️ No containerization (Docker) for easy deployment")
-    
-    # Build roadmap
     if not flags['readme']:
-        roadmap.append("Create comprehensive README with project overview, setup instructions, and usage examples")
+        roadmap.append("Create comprehensive README with setup instructions")
     
     if not flags['tests']:
-        roadmap.append("Implement unit and integration tests with a testing framework")
+        roadmap.append("Implement unit and integration tests")
     
     if not flags['ci_cd']:
-        roadmap.append("Add CI/CD pipeline using GitHub Actions or similar")
+        roadmap.append("Add CI/CD pipeline using GitHub Actions")
     
     if data['commit_count'] < 10:
-        roadmap.append("Commit more regularly with clear, descriptive commit messages")
+        roadmap.append("Commit more regularly with clear messages")
     
     if not flags['docker']:
-        roadmap.append("Add Docker configuration for consistent deployment")
+        roadmap.append("Add Docker configuration for deployment")
     
-    if rules['is_common_project']:
-        roadmap.append("Add unique features or solve a real-world problem to stand out")
-    
-    if not flags['multi_language']:
-        roadmap.append("Consider expanding tech stack for full-stack demonstration")
-    
-    # Generate summary based on score
     if score >= 70:
-        summary = "The repository demonstrates solid fundamentals with good structure and organization. Professional polish in testing and documentation would make it production-ready."
+        summary = "Repository shows solid fundamentals. Adding professional polish in testing and documentation would make it production-ready."
     elif score >= 50:
-        summary = "The repository shows decent structure and effort, but lacks critical elements like testing, comprehensive documentation, and CI/CD that recruiters expect."
+        summary = "Repository shows decent effort but lacks critical elements like testing and comprehensive documentation that recruiters expect."
     else:
-        summary = "The repository needs significant improvement in documentation, testing, and development practices before it would be considered for professional review."
+        summary = "Repository needs significant improvement in documentation, testing, and development practices before professional review."
     
-    # Determine recruiter readiness
-    industry_ready = "✅ Yes, with minor improvements" if score >= 80 else "⚠️ Partially - needs key additions" if score >= 50 else "❌ Not yet"
-    impressive = "✅ Yes" if score >= 75 else "⚠️ Shows potential" if score >= 50 else "❌ Needs more work"
-    why = "Missing professional elements" if score < 70 else "Solid foundation with room for polish"
+    industry_ready = "Yes, with improvements" if score >= 80 else "Partially" if score >= 50 else "Not yet"
+    impressive = "Yes" if score >= 75 else "Shows potential" if score >= 50 else "Needs work"
     
     return {
         'summary': summary,
@@ -396,7 +382,7 @@ def generate_fallback_analysis(data, rules, score):
         'recruiter_questions': {
             'industry_ready': industry_ready,
             'impressive': impressive,
-            'why': why
+            'why': 'Based on current development practices and code quality indicators'
         },
         'roadmap': roadmap[:5]
     }
@@ -407,7 +393,6 @@ def generate_fallback_analysis(data, rules, score):
 # ============================================================================
 
 def main():
-    # Page configuration
     st.set_page_config(
         page_title="GitGrade - AI Repository Evaluator",
         page_icon="🎯",
@@ -415,7 +400,6 @@ def main():
         initial_sidebar_state="collapsed"
     )
     
-    # Custom CSS for better styling
     st.markdown("""
         <style>
         .big-font {
@@ -429,13 +413,11 @@ def main():
         </style>
     """, unsafe_allow_html=True)
     
-    # Header
     st.title("🎯 GitGrade")
     st.markdown("### **AI Recruiter for GitHub Repositories**")
     st.markdown("Get honest feedback on your repository like a real tech recruiter would evaluate it.")
     st.markdown("---")
     
-    # Input section
     st.markdown("#### 📎 Enter Repository URL")
     repo_url = st.text_input(
         "Paste your public GitHub repository URL:",
@@ -461,41 +443,28 @@ def main():
             - Improvement roadmap
             """)
     
-    # Analysis section
     if analyze_button:
         if not repo_url:
             st.error("⚠️ Please enter a repository URL")
         else:
-            with st.spinner("🔍 Analyzing repository... This may take 10-15 seconds."):
-                # Parse URL
+            with st.spinner("🔍 Analyzing repository..."):
                 owner, repo = parse_github_url(repo_url)
                 
                 if not owner or not repo:
                     st.error("❌ Invalid GitHub URL. Please use format: https://github.com/username/repo")
                 else:
-                    # Status tracking
-                    github_status = "⏳ Pending"
-                    ai_status = "⏳ Pending"
-                    
-                    # Create status container
                     status_container = st.container()
                     
-                    # Fetch repository data
                     data, github_error = fetch_github_data(owner, repo)
                     
                     if github_error:
-                        github_status = f"❌ Failed: {github_error}"
                         with status_container:
-                            st.error(f"**GitHub API Status:** {github_status}")
+                            st.error(f"**GitHub API Status:** ❌ Failed: {github_error}")
                     else:
-                        github_status = "✅ Success"
-                        
-                        # Perform analysis
                         rules = rule_based_analysis(data)
                         score = calculate_score(data, rules)
                         level, medal = get_level_and_medal(score)
                         
-                        # Generate AI analysis
                         ai_result, ai_error = generate_ai_analysis(data, rules, score)
                         
                         if ai_error:
@@ -504,16 +473,13 @@ def main():
                         else:
                             ai_status = "✅ Success"
                         
-                        # Display status box
                         with status_container:
-                            st.info(f"**GitHub API:** {github_status} | **AI Analysis:** {ai_status}")
+                            st.info(f"**GitHub API:** ✅ Success | **AI Analysis:** {ai_status}")
                         
-                        # Display results
                         st.markdown("---")
                         st.markdown("## 📊 Evaluation Results")
                         st.markdown(f"**Repository:** `{owner}/{repo}`")
                         
-                        # Block 1: Scorecard
                         st.markdown("### 🎯 Overall Score")
                         col1, col2, col3 = st.columns(3)
                         with col1:
@@ -526,11 +492,9 @@ def main():
                         
                         st.markdown("---")
                         
-                        # Block 2: AI Summary
                         st.markdown("### 📝 Recruiter Evaluation")
                         st.info(ai_result['summary'])
                         
-                        # Block 3: Rejection Reasons
                         st.markdown("### 🚫 Why a Recruiter Might Reject This Repository")
                         if ai_result['rejection_reasons']:
                             for reason in ai_result['rejection_reasons']:
@@ -540,7 +504,6 @@ def main():
                         
                         st.markdown("---")
                         
-                        # Block 4: Recruiter Questions
                         st.markdown("### ❓ Key Questions Answered")
                         q_col1, q_col2 = st.columns(2)
                         with q_col1:
@@ -555,7 +518,6 @@ def main():
                         
                         st.markdown("---")
                         
-                        # Block 5: Improvement Roadmap
                         st.markdown("### 🛠️ Personalized Improvement Roadmap")
                         st.markdown("*Follow these steps to make your repository more impressive:*")
                         
@@ -563,13 +525,11 @@ def main():
                             for idx, step in enumerate(ai_result['roadmap'], 1):
                                 st.markdown(f"{idx}. {step}")
                         else:
-                            st.success("✅ Your repository is already well-structured! Keep maintaining it.")
+                            st.success("✅ Your repository is already well-structured!")
                         
-                        # Footer
                         st.markdown("---")
-                        st.success("✅ **Analysis Complete!** Use this feedback to improve your repository and impress recruiters.")
+                        st.success("✅ **Analysis Complete!** Use this feedback to improve your repository.")
                         
-                        # Repository stats
                         with st.expander("📊 View Detailed Repository Stats"):
                             stat_col1, stat_col2, stat_col3 = st.columns(3)
                             with stat_col1:
@@ -604,19 +564,14 @@ def main():
                             
                             st.markdown(" | ".join(indicators))
     
-    # Footer info
     st.markdown("---")
     st.markdown("""
     <div style='text-align: center; color: gray; font-size: 0.9rem;'>
     <p>💡 <b>Tip:</b> Make your repository public before analyzing | Built for developers by developers</p>
-    <p>🤖 Powered by Groq AI (Llama 3) - Free Tier</p>
+    <p>🤖 Powered by Google Gemini AI</p>
     </div>
     """, unsafe_allow_html=True)
 
-
-# ============================================================================
-# 🚀 RUN APPLICATION
-# ============================================================================
 
 if __name__ == "__main__":
     main()
