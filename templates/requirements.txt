@@ -1,0 +1,4 @@
+pytest
+requests
+beautifulsoup4
+# Add any additional runtime deps your site needs (e.g., flask, django)

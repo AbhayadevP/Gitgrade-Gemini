@@ -296,13 +296,61 @@ Be brutally honest but constructive. Focus on what's actually missing. Return ON
             # Initialize Groq client
             client = groq.Client(api_key=GROQ_API_KEY)
             
-            # Generate content using Groq
-            response = client.chat.completions.create(
-                messages=[{"role": "user", "content": prompt}],
-                model="llama3-8b-8192",  # Fast and free model from Groq
-                temperature=0.7,
-                max_tokens=800
-            )
+            # Generate content using Groq. Use a supported model and retry
+            # with recommended replacements if the chosen model is decommissioned.
+            # Preferred models in priority order (use production models where possible)
+            preferred_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
+
+            # Try to fetch active models from Groq to select an available model dynamically
+            try:
+                models_url = "https://api.groq.com/openai/v1/models"
+                headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+                mresp = requests.get(models_url, headers=headers, timeout=6)
+                available = [m.get('id') for m in mresp.json()] if mresp.ok else []
+            except Exception:
+                available = []
+
+            # Build try list: pick preferred if available, otherwise fall back to first Llama model found
+            try_models = []
+            for pm in preferred_models:
+                if pm in available:
+                    try_models.append(pm)
+            if not try_models:
+                # Find any available llama model
+                found = next((m for m in available if m and 'llama' in m.lower()), None)
+                if found:
+                    try_models.append(found)
+
+            # Default to our preferred first choice if discovery failed
+            if not try_models:
+                try_models = ["llama-3.1-8b-instant"]
+
+            response = None
+            last_exception = None
+
+            for m in try_models:
+                try:
+                    st.info(f"🔁 Trying model: {m}")
+                    response = client.chat.completions.create(
+                        messages=[{"role": "user", "content": prompt}],
+                        model=m,
+                        temperature=0.7,
+                        max_tokens=800
+                    )
+                    break
+                except Exception as e_inner:
+                    last_exception = e_inner
+                    err_str = str(e_inner).lower()
+                    # If model decommissioned, try next; otherwise let outer handler manage it
+                    if 'decommission' in err_str or 'model_decommissioned' in err_str:
+                        st.warning(f"⚠️ Model {m} appears decommissioned, trying next available model...")
+                        continue
+                    else:
+                        raise
+
+            if response is None and last_exception is not None:
+                # Reraise to outer except block to show debug and fallback
+                raise last_exception
             
             st.success("✅ AI Response received from Groq!")
             
